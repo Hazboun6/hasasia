@@ -66,16 +66,30 @@ def test_sensitivity_w_rednoise():
     spectra2_RRF = []
     Tspan = hsen.get_Tspan(psrs2)
     for p in psrs2:
-        __ = p.K_inv
-        sp = hsen.Spectrum_RRF(p, Tspan=Tspan, freqs_gw_comp=14, freqs_irn_comp=30, freqs=freqs, amp_gw=6.4e-15, gamma_gw=13./3)
+        __ = p.Kinv
+        sp = hsen.Spectrum_RRF(psr=p,
+                Tspan=Tspan,
+                freqs=freqs,
+                nf_gw=14,
+                amp_gw = 6.4e-15, 
+                gamma_gw=13./3, 
+                nf_irn = 30
+        )
         _ = sp.NcalInv
         spectra2_RRF.append(sp)
 
     spectra3_RRF = []
     Tspan = hsen.get_Tspan(psrs2)
     for p in psrs3:
-        __ = p.K_inv
-        sp = hsen.Spectrum_RRF(p, Tspan=Tspan, freqs_gw_comp=14, freqs_irn_comp=30, freqs=freqs, amp_gw=6.4e-15, gamma_gw=13./3)
+        __ = p.Kinv
+        sp = hsen.Spectrum_RRF(psr=p,
+                Tspan=Tspan,
+                freqs=freqs,
+                nf_gw=14,
+                amp_gw = 6.4e-15, 
+                gamma_gw=13./3, 
+                nf_irn = 30
+        )
         _ = sp.NcalInv
         spectra3_RRF.append(sp)
 
@@ -170,24 +184,32 @@ def test_PI_sensitivity(sc_simple):
                              SNR=3, S_eff=sc1a.S_eff, N=30)
 
 def test_fim():
+    thres=1e-6
     psrs = hsim.sim_pta(timespan=timespan, cad=23, sigma=1e-7,
                         phi=phi,theta=theta)
+    Tspan = hsen.get_Tspan(psrs)
     spectra = []
-    for p in psrs:
-        sp = hsen.Spectrum(p, freqs=freqs, amp_gw=6.4e-15, gamma_gw=13./3)
-        _ = sp.NcalInv
+    for i, p in enumerate(psrs):
+        sp = hsen.Spectrum_RRF(psr=p,
+                Tspan= Tspan,
+                freqs=freqs,
+                nf_gw=14,
+                amp_gw = 6.4e-15, 
+                gamma_gw=13./3, 
+                nf_irn = 30,
+                amp_irn= A_rn[i],
+                gamma_irn= 3-2*alphas[i]
+                ) 
         spectra.append(sp)
 
-    GWB_sens = hsen.GWBSensitivityCurve(spectra)
-    fim = hsen.get_FIM_TMM(GWB_sens.spectra, gamma_gwb=13./3, A_gwb = 6.4e-15, rn_psrs={})
-    fim_diag = hsen.get_FIM_TMM_diag_approx(GWB_sens.spectra, gamma_gwb=13./3, A_gwb = 6.4e-15, rn_psrs={})
-    fim_fastPTA = hsen.get_FIM_fastPTA_Approx(GWB_sens.spectra, gamma_gwb=13./3, A_gwb = 6.4e-15, rn_psrs={})
-    fim_fastPTA_diag = hsen.get_FIM_fastPTA_diag_approx(GWB_sens.spectra, gamma_gwb=13./3, A_gwb = 6.4e-15, rn_psrs={})
+    fisher = hsen.fisher_sgwb(spectra)
+    cov = np.linalg.inv(fisher)
+    assert np.allclose(cov@fisher, np.eye(N=cov.shape[0]), rtol=thres, atol=thres)
+    assert np.all(np.isfinite(np.diag(cov)))
+    assert np.all(np.diag(cov) > 0)
+    assert np.allclose(cov.T, cov, rtol=thres, atol=thres)
 
-    var_hc_tmm = hsen.get_var_hc(GWB_sens, fim, gamma_gwb_mean=13./3, log10A_gwb_mean= np.log10(6.4e-15))
-    var_hc_tmm_diag = hsen.get_var_hc(GWB_sens, fim_diag, gamma_gwb_mean=13./3, log10A_gwb_mean= np.log10(6.4e-15))
-    var_hc_tmm_diag = hsen.get_var_hc(GWB_sens, fim_fastPTA, gamma_gwb_mean=13./3, log10A_gwb_mean= np.log10(6.4e-15))
-    var_hc_tmm_diag = hsen.get_var_hc(GWB_sens, fim_fastPTA_diag, gamma_gwb_mean=13./3, log10A_gwb_mean= np.log10(6.4e-15))
+
 
 
 
