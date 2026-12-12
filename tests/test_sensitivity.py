@@ -209,6 +209,32 @@ def test_fim():
     assert np.all(np.diag(cov) > 0)
     assert np.allclose(cov.T, cov, rtol=thres, atol=thres)
 
+def test_var_hc():
+    thres=1e-6
+    psrs = hsim.sim_pta(timespan=timespan, cad=23, sigma=1e-7,
+                        phi=phi,theta=theta)
+    Tspan = hsen.get_Tspan(psrs)
+    spectra = []
+    for i, p in enumerate(psrs):
+        sp = hsen.Spectrum_RRF(psr=p,
+                Tspan= Tspan,
+                freqs=freqs,
+                nf_gw=14,
+                amp_gw = 6.4e-15, 
+                gamma_gw=13./3, 
+                nf_irn = 30,
+                amp_irn= A_rn[i],
+                gamma_irn= 3-2*alphas[i]
+                ) 
+        spectra.append(sp)
+
+    fisher = hsen.fisher_sgwb(spectra)
+    cov = np.linalg.inv(fisher)
+    sc_rrf =  hsen.GWBSensitivityCurve_RRF(spectra)
+    unc_hc =np.sqrt(hsen.var_hc(sc_rrf, mod_cov=cov))
+    frac_hc = unc_hc / sc_rrf.h_c
+
+
 
 
 

@@ -2683,6 +2683,16 @@ def fisher_sgwb(specs: list[Spectrum_RRF]):
     return fisher
 
 
+def var_hc(sc_rrf, mod_cov):
+    der_hc_gamma = sc_rrf.der_hc_gamma
+    der_hc_log10A = sc_rrf.der_hc_log10A
+    var_gamma = mod_cov[0,0]
+    var_log10A = mod_cov[1,1]
+    cov_gamma_log10A = mod_cov[0,1]
+    val = (der_hc_gamma**2*var_gamma) + (der_hc_log10A**2*var_log10A) + (2*der_hc_gamma*der_hc_log10A*cov_gamma_log10A)
+    return val
+
+
 def spectra_rrf_creation(dir:str, psr_names:list, is_full=False, is_fisher=False)->list[Spectrum_RRF]:
     """Creates a list of Spectrum_RRF objects from the H5 file's directory
 
