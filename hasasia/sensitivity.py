@@ -800,6 +800,15 @@ def get_NcalInv_RRF(Kinv: jax.Array, G: jax.Array, phi:jax.Array, J: jax.Array,
     else:
         return jnp.real(jnp.diag(TfN)) / T
 
+
+
+@jax.jit
+def get_Cinv(Ctilde_h, Kinv, Z, ZJ):
+    Ctilde_h_inv = jnp.linalg.inv(Ctilde_h)
+    Sigma = Ctilde_h_inv + ZJ
+    SigmaInv_Z = jnp.linalg.solve(Sigma, Z)
+    return Kinv - jnp.matmul(Z.T, SigmaInv_Z)
+
 def resid_response(freqs):
     r"""
     Returns the timing residual response function for a pulsar across as set of
@@ -1433,11 +1442,6 @@ class Spectrum_RRF(object):
         Optionally supply an array of frequencies over which to build the
         various spectral densities.
     """
-
-
-
-
-
     def __init__(self, psr:Pulsar, Tspan:float, 
                  nf_gw:int, amp_gw:float, gamma_gw:float,
                  nf_irn:int, amp_irn = None, gamma_irn = None, nf=400, fmin=None, fmax=2e-7,
@@ -1508,83 +1512,94 @@ class Spectrum_RRF(object):
 
         return self._psd_prefit
 
-    @cached_property
+    @property
     def Cirn(self):
         """Intrinsic Red Noise Fourier Covariance Matrix"""
-        #For pulsars with no intrinsic red noise, then have an extremely small amplitude psd value
-        if self.gamma == None or self.amp == None:
-            C_rn_proto = red_noise_powerlaw(A=1e-40, gamma=0, freqs=self.freqs_irn)
-            C_rn = np.zeros((2*self.nf_irn, 2*self.nf_irn))
-            C_rn[::2, ::2] = np.diag(C_rn_proto)   #odd elements
-            C_rn[1::2, 1::2] = np.diag(C_rn_proto) #even elements
-            del C_rn_proto
-        else:
-            #creation of fourier coeffiecent covariance matrix, and computes inverse
-            C_rn_proto = red_noise_powerlaw(A=self.amp, gamma=self.gamma, freqs=self.freqs_irn)
-            C_rn = np.zeros((2*self.nf_irn, 2*self.nf_irn))
-            C_rn[::2, ::2] = np.diag(C_rn_proto)   #odd elements
-            C_rn[1::2, 1::2] = np.diag(C_rn_proto) #even elements
-            del C_rn_proto
-        return C_rn/self.Tspan
+        if not hasattr(self, '_Cirn'):
+            #For pulsars with no intrinsic red noise, then have an extremely small amplitude psd value
+            if self.gamma == None or self.amp == None:
+                C_rn_proto = red_noise_powerlaw(A=1e-40, gamma=0, freqs=self.freqs_irn)
+                C_rn = np.zeros((2*self.nf_irn, 2*self.nf_irn))
+                C_rn[::2, ::2] = np.diag(C_rn_proto)   #odd elements
+                C_rn[1::2, 1::2] = np.diag(C_rn_proto) #even elements
+                del C_rn_proto
+            else:
+                #creation of fourier coeffiecent covariance matrix, and computes inverse
+                C_rn_proto = red_noise_powerlaw(A=self.amp, gamma=self.gamma, freqs=self.freqs_irn)
+                C_rn = np.zeros((2*self.nf_irn, 2*self.nf_irn))
+                C_rn[::2, ::2] = np.diag(C_rn_proto)   #odd elements
+                C_rn[1::2, 1::2] = np.diag(C_rn_proto) #even elements
+                del C_rn_proto
+            self._Cirn = C_rn/self.Tspan
+        return self._Cirn
     
-    @cached_property
+    @property
     def Cgw(self):
         """Gravitational Wave Fourier Covariance Matrix"""
-        gwb_power = red_noise_powerlaw(A=self.amp_gw, gamma=self.gamma_gw, freqs=self.freqs_gwb)
-        C_gwbproto = np.zeros((2*self.nf_gw, 2*self.nf_gw))
-        C_gwbproto[::2, ::2] = np.diag(gwb_power)   #odd elements
-        C_gwbproto[1::2, 1::2] = np.diag(gwb_power) #even elements
-        del gwb_power
+        if not hasattr(self, '_Cgw'):
+            gwb_power = red_noise_powerlaw(A=self.amp_gw, gamma=self.gamma_gw, freqs=self.freqs_gwb)
+            C_gwbproto = np.zeros((2*self.nf_gw, 2*self.nf_gw))
+            C_gwbproto[::2, ::2] = np.diag(gwb_power)   #odd elements
+            C_gwbproto[1::2, 1::2] = np.diag(gwb_power) #even elements
+            del gwb_power
 
-        C_gwb = np.zeros((2*self.nf_irn, 2*self.nf_irn))
-        #creating a mask to overlay the GB covariance matrix onto the IRN covariance matrix
-        mask = np.full(self.freqs_irn.size, False)
-        for i in range(self.freqs_irn.size):
-            for j in range(self.freqs_gwb.size):
-                #assumption here is that GB frequencies is a subset of IRN frequencies 
-                if self.freqs_irn[i] == self.freqs_gwb[j]:
-                    mask[i] = True
-                    continue
-        #duplicates the mask for use of 2Nfreq formalism
-        mask_rp = np.repeat(mask, 2)
-        del mask
-        C_gwb[np.ix_(mask_rp, mask_rp)] = C_gwbproto
+            C_gwb = np.zeros((2*self.nf_irn, 2*self.nf_irn))
+            #creating a mask to overlay the GB covariance matrix onto the IRN covariance matrix
+            mask = np.full(self.freqs_irn.size, False)
+            for i in range(self.freqs_irn.size):
+                for j in range(self.freqs_gwb.size):
+                    #assumption here is that GB frequencies is a subset of IRN frequencies 
+                    if self.freqs_irn[i] == self.freqs_gwb[j]:
+                        mask[i] = True
+                        continue
+            #duplicates the mask for use of 2Nfreq formalism
+            mask_rp = np.repeat(mask, 2)
+            del mask
+            C_gwb[np.ix_(mask_rp, mask_rp)] = C_gwbproto
 
-        return C_gwb/self.Tspan
+            self._Cgw = C_gwb/self.Tspan
 
-    @cached_property
+        return self._Cgw 
+
+    @property
     def J(self):
         """G^T F. Common quantity used in RRF contained within the Woodbury Identity"""      
-        #Fourier Design matrix
-        F  = jnp.zeros((self.toas.size, 2 * self.nf_irn))
-        f = jnp.arange(1, self.nf_irn + 1) / self.Tspan
-        F = F.at[:, ::2].set(jnp.sin(2 * jnp.pi * self.toas[:, None] * f[None, :])) 
-        F = F.at[:, 1::2].set(jnp.cos(2 * jnp.pi * self.toas[:, None] * f[None, :])) 
-        del f   
-        return jnp.matmul(self.G.T, F)
+        if not hasattr(self, '_J'):
+            F  = jnp.zeros((self.toas.size, 2 * self.nf_irn))
+            f = jnp.arange(1, self.nf_irn + 1) / self.Tspan
+            F = F.at[:, ::2].set(jnp.sin(2 * jnp.pi * self.toas[:, None] * f[None, :])) 
+            F = F.at[:, 1::2].set(jnp.cos(2 * jnp.pi * self.toas[:, None] * f[None, :])) 
+            del f
+            self._J = jnp.matmul(self.G.T, F)   
+        return self._J
     
-
-    @cached_property
+    @property
     def Z(self):
         """F^T G K^{-1}. Common quantity used in RRF contained within the Woodbury Indentity"""
-        return jnp.matmul(self.J.T, self.Kinv)
+        if not hasattr(self, '_Z'):
+            self._Z = jnp.matmul(self.J.T, self.Kinv)
+        return self._Z
 
-    @cached_property
+    @property
     def Ctilde_h(self):
-        return self.Cgw + self.Cirn
+        if not hasattr(self, '_Ctilde_h'):
+            self._Ctilde_h = self.Cgw + self.Cirn
+        return self._Ctilde_h
     
+    @property
+    def ZJ(self):
+        if not hasattr(self, '_ZJ'):
+            self._ZJ = jnp.matmul(self.Z, self.J)
+        return self._ZJ
+
     @property
     def Cinv(self):
         if not hasattr(self, '_Cinv'):
-            Ctilde_h_Inv = jnp.linalg.inv(self.Ctilde_h)
-            Sigma = (Ctilde_h_Inv + jnp.matmul(self.Z, self.J))#some reason transpose?
-            SigmaInv = jnp.linalg.inv(Sigma)
-            del Sigma
-            self._Cinv = self.Kinv - jnp.matmul(self.Z.T, jnp.matmul(SigmaInv, self.Z))
+            self._Cinv = get_Cinv(self.Ctilde_h, self.Kinv, self.Z, self.ZJ)
         return self._Cinv
-            
 
-    @cached_property
+
+    @property
     def NcalInv(self, full_matrix=False, return_Gtilde_Ncal=False):
         """_summary_
 
@@ -1595,18 +1610,20 @@ class Spectrum_RRF(object):
         Returns:, 
             _type_: _description_
         """
-        Gtilde = jnp.zeros((self.freqs.size, self.G.shape[1]),dtype='complex128')
-        Gtilde = jnp.dot(jnp.exp(1j*2*jnp.pi*self.freqs[:,jnp.newaxis]*self.toas),self.G)   
-        TfN = jnp.matmul(jnp.conjugate(Gtilde),jnp.matmul(self.Cinv,Gtilde.T)) / 2
-        if return_Gtilde_Ncal:
-            return jnp.real(TfN), Gtilde, jnp.linalg.inv(self.Cinv)
-        elif full_matrix:
-            return jnp.real(TfN)
-        else:
-            return jnp.real(jnp.diag(TfN)) / get_Tspan([self])
-
+        if not hasattr(self, '_NcalInv'):
+            Gtilde = jnp.zeros((self.freqs.size, self.G.shape[1]),dtype='complex128')
+            Gtilde = jnp.dot(jnp.exp(1j*2*jnp.pi*self.freqs[:,jnp.newaxis]*self.toas),self.G)   
+            TfN = jnp.matmul(jnp.conjugate(Gtilde),jnp.matmul(self.Cinv,Gtilde.T)) / 2
         
-            
+        if return_Gtilde_Ncal:
+            self._NcalInv = jnp.real(TfN), Gtilde, jnp.linalg.inv(self.Cinv)
+        elif full_matrix:
+            self._NcalInv = jnp.real(TfN)
+        else:
+            self._NcalInv = jnp.real(jnp.diag(TfN)) / get_Tspan([self])
+        
+        return self._NcalInv
+  
     @property
     def P_n(self):
         """Inverse Noise Weighted Transmission Function."""
@@ -1635,7 +1652,6 @@ class Spectrum_RRF(object):
             der_Ctilde_gwb[::2, ::2] = np.diag(der_psd_gwb)/self.Tspan   
             der_Ctilde_gwb[1::2, 1::2] = np.diag(der_psd_gwb)/self.Tspan
 
-            #issue, need to mask it to other shape
             self._der_Kh_log10A = self.J[:,:2*self.nf_gw] @ der_Ctilde_gwb @ self.J[:,:2*self.nf_gw].T
         return self._der_Kh_log10A
 
@@ -1648,29 +1664,32 @@ class Spectrum_RRF(object):
             der_Ctilde_gwb[::2, ::2] = np.diag(der_psd_gwb)/self.Tspan   
             der_Ctilde_gwb[1::2, 1::2] = np.diag(der_psd_gwb)/self.Tspan
             
-            #issue, need to mask it to other shape
             self._der_Kh_gamma = self.J[:,:2*self.nf_gw] @ der_Ctilde_gwb @ self.J[:,:2*self.nf_gw].T
         
         return self._der_Kh_gamma
 
 
-    @cached_property
+    @property
     def der_NcalInv_gamma(self):
-        Gtilde = jnp.zeros((self.freqs.size, self.G.shape[1]),dtype='complex128')
-        Gtilde = jnp.dot(jnp.exp(1j*2*jnp.pi*self.freqs[:,jnp.newaxis]*self.toas),self.G)
-           
-        der_NInv = -self.Cinv@self.der_Kh_gamma@self.Cinv
-        der_TfN = np.matmul(np.conjugate(Gtilde),np.matmul(der_NInv,Gtilde.T)) / 2
-        return np.real(np.diag(der_TfN)) / get_Tspan([self])
+        if not hasattr(self, '_der_NcalInv_gamma'):
+            Gtilde = jnp.zeros((self.freqs.size, self.G.shape[1]),dtype='complex128')
+            Gtilde = jnp.dot(jnp.exp(1j*2*jnp.pi*self.freqs[:,jnp.newaxis]*self.toas),self.G)
+            
+            der_NInv = -self.Cinv@self.der_Kh_gamma@self.Cinv
+            der_TfN = np.matmul(np.conjugate(Gtilde),np.matmul(der_NInv,Gtilde.T)) / 2
+            self._der_NcalInv_gamma = np.real(np.diag(der_TfN)) / get_Tspan([self])
+        return self._der_NcalInv_gamma
 
-    @cached_property
+    @property
     def der_NcalInv_log10A(self):
-        Gtilde = jnp.zeros((self.freqs.size, self.G.shape[1]),dtype='complex128')
-        Gtilde = jnp.dot(jnp.exp(1j*2*jnp.pi*self.freqs[:,jnp.newaxis]*self.toas),self.G)
-        
-        der_NInv = -self.Cinv@self.der_Kh_log10A@self.Cinv
-        der_TfN = np.matmul(np.conjugate(Gtilde),np.matmul(der_NInv,Gtilde.T)) / 2
-        return np.real(np.diag(der_TfN)) / get_Tspan([self])
+        if not hasattr(self, '_der_NcalInv_log10A'):
+            Gtilde = jnp.zeros((self.freqs.size, self.G.shape[1]),dtype='complex128')
+            Gtilde = jnp.dot(jnp.exp(1j*2*jnp.pi*self.freqs[:,jnp.newaxis]*self.toas),self.G)
+            
+            der_NInv = -self.Cinv@self.der_Kh_log10A@self.Cinv
+            der_TfN = np.matmul(np.conjugate(Gtilde),np.matmul(der_NInv,Gtilde.T)) / 2
+            self._der_NcalInv_log10A = np.real(np.diag(der_TfN)) / get_Tspan([self])
+        return self._der_NcalInv_log10A
 
     @property
     def der_SI_Inv_gamma(self):
@@ -1781,6 +1800,23 @@ class Spectrum_RRF(object):
         plots.
         """
         self._psd_prefit += noise
+
+    def update_gw(self, amp_gw, gamma_gw):
+        """Update GW parameters and clear only the caches that depend on them."""
+        self.amp_gw = amp_gw
+        self.gamma_gw = gamma_gw
+
+        for attr in ('_der_NcalInv_gamma', '_der_NcalInv_gamma', '_der_SI_Inv_gamma',
+                     '_der_NcalInv_log10A', '_der_NcalInv_log10A', '_der_SI_Inv_log10A',
+                     '_Cgw', '_Ctilde_h', '_Cinv', '_NcalInv',
+                     '_psd_postfit', '_P_n', '_S_R',
+                     '_S_I', '_h_c', '_Omega_gw'):
+            
+            if hasattr(self, attr):
+                delattr(self, attr)
+
+            self.__dict__.pop(attr, None)
+
 
     def spec_h5(self, dir:str, compress_val: int = 0):
         """Writes hasasia Spectrum object to hdf5 file
@@ -2693,7 +2729,7 @@ def var_hc(sc_rrf, mod_cov):
     return val
 
 
-def spectra_rrf_creation(dir:str, psr_names:list, is_full=False, is_fisher=False)->list[Spectrum_RRF]:
+def spectra_rrf_creation(dir:str, psr_names:list, is_full=False, is_fisher=False, is_cut=False)->list[Spectrum_RRF]:
     """Creates a list of Spectrum_RRF objects from the H5 file's directory
 
     Args:
@@ -2758,14 +2794,25 @@ def spectra_rrf_creation(dir:str, psr_names:list, is_full=False, is_fisher=False
                 spec_rrf._der_Kh_log10A = psrf['der_Kh_log10A'][:]
                 spec_rrf._Cinv = psrf['Cinv'][:]
 
-            else:
+            elif is_cut:
+                #bare minimum to just load SensitivityCurve
                 delattr(spec_rrf, 'G')
                 delattr(spec_rrf, 'Kinv')
-                if is_fisher:
-                    #parameters neeeded for computing fisher information matrix
-                    spec_rrf._der_Kh_gamma = psrf['der_Kh_gamma'][:]
-                    spec_rrf._der_Kh_log10A = psrf['der_Kh_log10A'][:]
-                    spec_rrf._Cinv = psrf['Cinv'][:]
+
+            
+            elif is_fisher:
+                delattr(spec_rrf, 'G')
+                delattr(spec_rrf, 'Kinv')
+                #parameters neeeded for computing fisher information matrix
+                spec_rrf._der_Kh_gamma = psrf['der_Kh_gamma'][:]
+                spec_rrf._der_Kh_log10A = psrf['der_Kh_log10A'][:]
+                spec_rrf._Cinv = psrf['Cinv'][:]
+
+            else:
+            #normal run like for RRF
+                spec_rrf.G = spec_rrf.G[:]
+                spec_rrf.Kinv = spec_rrf.Kinv[:]
+
 
             specs_rrf.append(spec_rrf)
             print(f'{name} Spectra Completed')
