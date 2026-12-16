@@ -1615,12 +1615,12 @@ class Spectrum_RRF(object):
             Gtilde = jnp.dot(jnp.exp(1j*2*jnp.pi*self.freqs[:,jnp.newaxis]*self.toas),self.G)   
             TfN = jnp.matmul(jnp.conjugate(Gtilde),jnp.matmul(self.Cinv,Gtilde.T)) / 2
         
-        if return_Gtilde_Ncal:
-            self._NcalInv = jnp.real(TfN), Gtilde, jnp.linalg.inv(self.Cinv)
-        elif full_matrix:
-            self._NcalInv = jnp.real(TfN)
-        else:
-            self._NcalInv = jnp.real(jnp.diag(TfN)) / get_Tspan([self])
+            if return_Gtilde_Ncal:
+                self._NcalInv = jnp.real(TfN), Gtilde, jnp.linalg.inv(self.Cinv)
+            elif full_matrix:
+                self._NcalInv = jnp.real(TfN)
+            else:
+                self._NcalInv = jnp.real(jnp.diag(TfN)) / get_Tspan([self])
         
         return self._NcalInv
   
