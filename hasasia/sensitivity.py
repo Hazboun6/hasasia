@@ -12,7 +12,7 @@ jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import jax.scipy as jsc
 from functools import cached_property, partial
-import hasasia
+import hasasia 
 from .utils import create_design_matrix, theta_phi_to_SkyCoord, skycoord_to_Jname
 current_path = os.path.abspath(hasasia.__path__[0])
 sc_dir = os.path.join(current_path,'sensitivity_curves/')
@@ -186,6 +186,16 @@ def get_Tf(designmatrix, toas, N=None, nf=200, fmin=None, fmax=2e-7,
 
     return np.real(Tmat), ff, T
 
+
+def get_Kinv(psr):
+    L = jsc.linalg.cholesky(psr.N)        
+    A = jnp.matmul(L,psr.G)
+    del L
+    K = jnp.matmul(A.T,A)
+    del A
+    return jnp.linalg.inv(K)
+
+
 def get_NcalInv(psr, nf=200, fmin=None, fmax=2e-7, freqs=None,
                 exact_yr_freqs = False, full_matrix=False,
                 return_Gtilde_Ncal=False, tm_fit=True, Gmatrix=None):
@@ -267,7 +277,7 @@ def get_NcalInv(psr, nf=200, fmin=None, fmax=2e-7, freqs=None,
         del A
         NInv_TMM = jnp.linalg.inv(N_TMM)
     else:
-        NInv_TMM = psr.K_inv
+        NInv_TMM = psr.Kinv
 
 
     Gtilde = np.zeros((ff.size,G.shape[1]),dtype='complex128')
@@ -286,6 +296,8 @@ def get_NcalInv(psr, nf=200, fmin=None, fmax=2e-7, freqs=None,
         return np.real(TfN)
     else:
         return np.real(np.diag(TfN)) / get_Tspan([psr])
+
+
 
 def get_KIJ_Inv(spectra:list, rn_psrs:dict):
     r"""Timing model marginalized inverse covariance matrix.
@@ -364,13 +376,13 @@ def get_KII_Inv(spectra:list, rn_psrs:dict):
     KIJ_Inv = np.zeros((sum(G_dims), sum(G_dims)), dtype=np.float64)
     row_start=0
     for i in range(Npsrs):  
-        if not hasattr(spectra[i], 'K_Inv'):
+        if not hasattr(spectra[i], 'Kinv'):
             K = jnp.matmul(spectra[i].G.T, jnp.matmul(spectra[i].N, spectra[i].G))
-            K_Inv = jnp.linalg.inv(K)
-            KIJ_Inv[row_start:row_start + G_dims[i], row_start:row_start + G_dims[i]] = K_Inv
+            Kinv = jnp.linalg.inv(K)
+            KIJ_Inv[row_start:row_start + G_dims[i], row_start:row_start + G_dims[i]] = Kinv
 
         else:                     
-            KIJ_Inv[row_start:row_start + G_dims[i], row_start:row_start + G_dims[i]] = spectra[i].K_Inv
+            KIJ_Inv[row_start:row_start + G_dims[i], row_start:row_start + G_dims[i]] = spectra[i].Kinv
         
         row_start += G_dims[i]  
 
@@ -751,63 +763,10 @@ def get_FIM_fastPTA_diag_approx(spectra:list, gamma_gwb:float, A_gwb:float, rn_p
 
     return F_fastPTA
 
-
-def get_var_hc(sens_obj, fim, gamma_gwb_mean, log10A_gwb_mean):
-    """_summary_: computes variance in characteristic strain using error propagation
-    """
-    partial_hc_gamma, partial_hc_log10A = sens_obj.partial_hc()
-
-    model_cov = jnp.linalg.inv(fim)
-    sigma_frac_squared_gamma = model_cov[0,0]
-    sigma_frac_squared_log10A = model_cov[1,1]
-    var_frac_gamma_log10A = model_cov[0,1]
-
-    sigma_gamma = np.sqrt(sigma_frac_squared_gamma) * gamma_gwb_mean
-    sigma_log10A = np.sqrt(sigma_frac_squared_log10A) * log10A_gwb_mean
-    var_gamma_log10A = var_frac_gamma_log10A *gamma_gwb_mean * log10A_gwb_mean
-
-    var_hc = (partial_hc_gamma*sigma_gamma)**2 + (partial_hc_log10A*sigma_log10A)**2 + 2*partial_hc_gamma*partial_hc_log10A*var_gamma_log10A
-
-    return var_hc            
-            
-
-def get_partial_SInv(psr, param, gamma_gwb, A_gwb, freqs):
-    """Partial derivative with respect to model parameters of the the noise psd
-    """
-    gwb_psd = red_noise_powerlaw(A=A_gwb, gamma=gamma_gwb, freqs=freqs)
-
-    if param == 'log10A':
-        der_psd =  gwb_psd * 2 * np.log(10) 
-
-    elif param == 'gamma':
-        der_psd = gwb_psd * np.log(fyr/freqs)
-
-    else:
-        raise AttributeError("Params must be gamma or log10A")
-    
-    #derivative of the time-domain signal covariance matrix, and must be slow due to inverse stability
-    Ch_der = corr_from_psd(psd = der_psd, freqs=freqs, toas = psr.toas, fast=False)
-
-    K_der = jnp.matmul(psr.G.T, jnp.matmul(Ch_der, psr.G))
-
-    K = jnp.matmul(psr.G.T, jnp.matmul(psr.N, psr.G))
-    K_inv = jnp.linalg.inv(K)
-    K_inv_squared = jnp.matmul(K_inv, K_inv)
-    del K_inv
-
-    result = jnp.matmul(K_inv_squared, K_der)
-
-    Gtilde = np.zeros((freqs.size,psr.G.shape[1]),dtype='complex128')
-    Gtilde = np.dot(np.exp(1j*2*np.pi*freqs[:,np.newaxis]*psr.toas),psr.G)
-
-
-    TfN = jnp.matmul(np.conjugate(Gtilde),jnp.matmul(result,Gtilde.T)) / 2
-    
-    return -np.real(np.diag(TfN)) / get_Tspan([psr]) * resid_response(freqs=freqs)
-
+              
 
 @partial(jax.jit, static_argnames=['full_matrix', 'return_Gtilde_Ncal'])
-def get_NcalInv_RRF(K_inv: jax.Array, G: jax.Array, phi:jax.Array, J: jax.Array,
+def get_NcalInv_RRF(Kinv: jax.Array, G: jax.Array, phi:jax.Array, J: jax.Array,
                     Z: jax.Array, freqs: jax.Array, toas:jax.Array, full_matrix=False, return_Gtilde_Ncal=False):
     r"""Inverse noise-weighted transmission function utilizing rank-reduced formalism and Woodbury Lemma.
 
@@ -830,7 +789,7 @@ def get_NcalInv_RRF(K_inv: jax.Array, G: jax.Array, phi:jax.Array, J: jax.Array,
     Gtilde = jnp.zeros((freqs.size, G.shape[1]),dtype='complex128')
     Gtilde = jnp.dot(jnp.exp(1j*2*jnp.pi*freqs[:,jnp.newaxis]*toas),G)
 
-    NcalInv_ = K_inv - jnp.matmul(Z.T, jnp.matmul(SigmaInv, Z))
+    NcalInv_ = Kinv - jnp.matmul(Z.T, jnp.matmul(SigmaInv, Z))
     del SigmaInv
    
     TfN = jnp.matmul(jnp.conjugate(Gtilde),jnp.matmul(NcalInv_,Gtilde.T)) / 2
@@ -840,6 +799,15 @@ def get_NcalInv_RRF(K_inv: jax.Array, G: jax.Array, phi:jax.Array, J: jax.Array,
         return jnp.real(TfN)
     else:
         return jnp.real(jnp.diag(TfN)) / T
+
+
+
+@jax.jit
+def get_Cinv(Ctilde_h, Kinv, Z, ZJ):
+    Ctilde_h_inv = jnp.linalg.inv(Ctilde_h)
+    Sigma = Ctilde_h_inv + ZJ
+    SigmaInv_Z = jnp.linalg.solve(Sigma, Z)
+    return Kinv - jnp.matmul(Z.T, SigmaInv_Z)
 
 def resid_response(freqs):
     r"""
@@ -1106,9 +1074,13 @@ class Pulsar(object):
             hdf5_psr.create_dataset('designmatrix', self.designmatrix.shape, self.designmatrix.dtype, data=self.designmatrix, 
                                     compression="gzip", compression_opts=compress_val)
             hdf5_psr.create_dataset('G', self.G.shape, self.G.dtype, data=self.G, compression="gzip", compression_opts=compress_val)
-            hdf5_psr.create_dataset('N', self.N.shape, self.N.dtype, data=self.N, compression="gzip", compression_opts=compress_val)
+            if hasattr(self, '_Kinv'):
+                hdf5_psr.create_dataset('Kinv', self._Kinv.shape, self._Kinv.dtype, data=self._Kinv, compression="gzip", compression_opts=compress_val)
+            else:
+                hdf5_psr.create_dataset('N', self.N.shape, self.N.dtype, data=self.N, compression="gzip", compression_opts=compress_val)
             hdf5_psr.create_dataset('pdist', (2,), float, data=self.pdist)
             f.flush()
+            
     
     @property
     def G(self):
@@ -1116,16 +1088,15 @@ class Pulsar(object):
         if not hasattr(self, '_G'):
             self._G = G_matrix(designmatrix=self.designmatrix)
         return self._G
+
     
-    @cached_property
-    def K_inv(self):
-        """Timing Model Marginalized Inverse White Noise Covariance Matrix."""
-        L = jsc.linalg.cholesky(self.N)        
-        A = jnp.matmul(L,self.G)
-        del L
-        K = jnp.matmul(A.T,A)
-        del A
-        return jnp.linalg.inv(K)
+    @property
+    def Kinv(self):
+        """Timing Model Marginalized Inverse Noise Covariance Matrix."""
+        if not hasattr(self, '_Kinv'):
+            self._Kinv = get_Kinv(psr=self)
+        return self._Kinv
+
 
 class Spectrum(object):
     """Class to encode the spectral information for a single pulsar.
@@ -1164,7 +1135,7 @@ class Spectrum(object):
         if hasattr(psr, 'N'):
             self.N = psr.N
         else:
-            self.K_inv = psr.K_inv
+            self.Kinv = psr.Kinv
 
         self.gamma_gwb = gamma_gw
         self.A_gwb = amp_gw
@@ -1304,23 +1275,8 @@ class Spectrum(object):
         if value.shape != self.freqs.shape:
             raise ValueError('Strain power sensitivity must have the same shape as freqs.')
         self._S_I = value
-    
-    @property
-    def partial_gamma_SI_Inv(self):
-        """partial derivative of the noise psd with respect to gamma
-        """
-        if not hasattr(self, '_partial_gamma_SI_Inv'):
-            self._partial_gamma_SI_Inv = get_partial_SInv(self, param='gamma', gamma_gwb=self.gamma_gwb, A_gwb = self.A_gwb, freqs=self.freqs)
-        return self._partial_gamma_SI_Inv
 
-    @property
-    def partial_log10A_SI_Inv(self):
-        """partial derivative of the noise psd with respect to log10A
-        """
-        if not hasattr(self, '_partial_log10A_SI_Inv'):
-            self._partial_log10A_SI_Inv = get_partial_SInv(self, param='log10A', gamma_gwb=self.gamma_gwb, A_gwb = self.A_gwb, freqs=self.freqs)
-        return self._partial_log10A_SI_Inv
-
+     
     @property   
     def S_R(self):
         r"""Residual power sensitivity for this pulsar.
@@ -1433,13 +1389,13 @@ class Spectrum(object):
             hdf5_psr.create_dataset('NcalInv', self.NcalInv.shape, self.NcalInv.dtype, data=self.NcalInv, compression="gzip", compression_opts=compress_val)
             hdf5_psr.create_dataset('S_I', self.S_I.shape, self.S_I.dtype, data=self.S_I, compression="gzip", compression_opts=compress_val)
             hdf5_psr.create_dataset('G', self.G.shape, self.G.dtype, data=self.G, compression="gzip", compression_opts=compress_val)
-            hdf5_psr.create_dataset('N', self.N.shape, self.N.dtype, data=self.N, compression="gzip", compression_opts=compress_val)
-            hdf5_psr.create_dataset('Tf', self.Tf.shape, self.Tf.dtype, data=self.Tf, compression="gzip", compression_opts=compress_val)
+            if hasattr(self, 'Kinv'):
+                hdf5_psr.create_dataset('Kinv', self.Kinv.shape, self.Kinv.dtype, data=self.Kinv, compression="gzip", compression_opts=compress_val)
+            else:
+                hdf5_psr.create_dataset('N', self.N.shape, self.N.dtype, data=self.N, compression="gzip", compression_opts=compress_val)
             hdf5_psr.create_dataset('toaerrs', self.toaerrs.shape,self.toaerrs.dtype, data=self.toaerrs, compression="gzip", compression_opts=compress_val)
             hdf5_psr.create_dataset('pdist', (2,), float, data=self.pdist)
             hdf5_psr.create_dataset('Mmat', self.designmatrix.shape, self.designmatrix.dtype, data=self.designmatrix, compression="gzip", compression_opts=compress_val)
-            hdf5_psr.create_dataset('partial_gamma_SI_Inv', self.partial_gamma_SI_Inv.shape, self.partial_gamma_SI_Inv.dtype, data=self.partial_gamma_SI_Inv, compression="gzip", compression_opts=compress_val)
-            hdf5_psr.create_dataset('partial_log10A_SI_Inv', self.partial_log10A_SI_Inv.shape, self.partial_log10A_SI_Inv.dtype, data=self.partial_log10A_SI_Inv, compression="gzip", compression_opts=compress_val)
             f.flush()
 
 
@@ -1486,38 +1442,20 @@ class Spectrum_RRF(object):
         Optionally supply an array of frequencies over which to build the
         various spectral densities.
     """
-    def __init__(self, psr:Pulsar, Tspan:float, freqs_gw_comp:int, amp_gw:float, gamma_gw:float,
-                freqs_irn_comp:int, amp_irn = None, gamma_irn = None, nf=400, fmin=None,
-                fmax=2e-7, freqs=None,  tm_fit=True):
+    def __init__(self, psr:Pulsar, Tspan:float, 
+                 nf_gw:int, amp_gw:float, gamma_gw:float,
+                 nf_irn:int, amp_irn = None, gamma_irn = None, nf=400, fmin=None, fmax=2e-7,
+                 freqs=None, tm_fit=True):
+        
         self._H_0 = 72 * u.km / u.s / u.Mpc
         self.toas = psr.toas
         self.toaerrs = psr.toaerrs
         
         self.phi = psr.phi
         self.theta = psr.theta
+        self.name = psr.name
         self.Tspan = Tspan
 
-        self.G = psr.G
-        self.K_inv = psr.K_inv 
-
-        self.designmatrix = psr.designmatrix
-        self.pdist = psr.pdist
-
-        if freqs_gw_comp > freqs_irn_comp:
-            raise Exception('Frequencies of the GWB MUST be a subset of the intrinsic red noise frequencies.')
-
-        #intrinsic red noise frequencies and psd parameters
-        self.freqs_irn = np.linspace(1/Tspan, freqs_irn_comp/Tspan, freqs_irn_comp)
-        self.amp = amp_irn
-        self.gamma = gamma_irn
-
-        #gwb frequencies and psd parameters
-        self.freqs_gwb = self.freqs_irn[:freqs_gw_comp]
-        self.amp_gw = amp_gw
-        self.gamma_gw = gamma_gw
-
-        self.tm_fit = tm_fit
-        
         if freqs is None:
             f0 = 1 / get_Tspan([psr])
             if fmin is None:
@@ -1525,7 +1463,35 @@ class Spectrum_RRF(object):
             self.freqs = np.logspace(np.log10(fmin), np.log10(fmax), nf)
         else:
             self.freqs = freqs
+
+        if nf_gw > nf_irn:
+            raise Exception('Frequencies of the GWB MUST be a subset of the intrinsic red noise frequencies.')
+
+        
+        self.G = psr.G
+        self.Kinv = psr.Kinv 
+        self.pdist = psr.pdist
+
+        
+        #intrinsic red noise frequencies and psd parameters
+        self.freqs_irn = jnp.arange(1, nf_irn+1) / self.Tspan
+        if amp_irn is None or gamma_irn is None:
+            amp_irn = 0
+            gamma_irn = 1e-40
+        
+        self.amp = amp_irn
+        self.gamma = gamma_irn
+        self.nf_irn = nf_irn
+
+        #gwb frequencies and psd parameters
+        self.freqs_gwb = self.freqs_irn[:nf_gw]
+        self.amp_gw = amp_gw
+        self.gamma_gw = gamma_gw
+        self.nf_gw = nf_gw
+
+        self.tm_fit = tm_fit
         self._psd_prefit = np.zeros_like(self.freqs)
+
 
     def psd_postfit(self):
         """Postfit Residual Power Spectral Density"""
@@ -1546,72 +1512,92 @@ class Spectrum_RRF(object):
 
         return self._psd_prefit
 
-    @cached_property
+    @property
     def Cirn(self):
         """Intrinsic Red Noise Fourier Covariance Matrix"""
-        nf =  self.freqs_irn.size
-        #For pulsars with no intrinsic red noise, then have an extremely small amplitude psd value
-        if self.gamma == None or self.amp == None:
-            C_rn_proto = red_noise_powerlaw(A=1e-40, gamma=0, freqs=self.freqs_irn)
-            C_rn = np.zeros((2*nf, 2*nf))
-            C_rn[::2, ::2] = np.diag(C_rn_proto)   #odd elements
-            C_rn[1::2, 1::2] = np.diag(C_rn_proto) #even elements
-            del C_rn_proto
-        else:
-            #creation of fourier coeffiecent covariance matrix, and computes inverse
-            C_rn_proto = red_noise_powerlaw(A=self.amp, gamma=self.gamma, freqs=self.freqs_irn)
-            C_rn = np.zeros((2*nf, 2*nf))
-            C_rn[::2, ::2] = np.diag(C_rn_proto)   #odd elements
-            C_rn[1::2, 1::2] = np.diag(C_rn_proto) #even elements
-            del C_rn_proto
-        return C_rn/self.Tspan
+        if not hasattr(self, '_Cirn'):
+            #For pulsars with no intrinsic red noise, then have an extremely small amplitude psd value
+            if self.gamma == None or self.amp == None:
+                C_rn_proto = red_noise_powerlaw(A=1e-40, gamma=0, freqs=self.freqs_irn)
+                C_rn = np.zeros((2*self.nf_irn, 2*self.nf_irn))
+                C_rn[::2, ::2] = np.diag(C_rn_proto)   #odd elements
+                C_rn[1::2, 1::2] = np.diag(C_rn_proto) #even elements
+                del C_rn_proto
+            else:
+                #creation of fourier coeffiecent covariance matrix, and computes inverse
+                C_rn_proto = red_noise_powerlaw(A=self.amp, gamma=self.gamma, freqs=self.freqs_irn)
+                C_rn = np.zeros((2*self.nf_irn, 2*self.nf_irn))
+                C_rn[::2, ::2] = np.diag(C_rn_proto)   #odd elements
+                C_rn[1::2, 1::2] = np.diag(C_rn_proto) #even elements
+                del C_rn_proto
+            self._Cirn = C_rn/self.Tspan
+        return self._Cirn
     
-    @cached_property
+    @property
     def Cgw(self):
         """Gravitational Wave Fourier Covariance Matrix"""
-        nf_gw = self.freqs_gwb.size
-        gwb_power = red_noise_powerlaw(A=self.amp_gw, gamma=self.gamma_gw, freqs=self.freqs_gwb)
-        C_gwbproto = np.zeros((2*nf_gw, 2*nf_gw))
-        C_gwbproto[::2, ::2] = np.diag(gwb_power)   #odd elements
-        C_gwbproto[1::2, 1::2] = np.diag(gwb_power) #even elements
-        del gwb_power
+        if not hasattr(self, '_Cgw'):
+            gwb_power = red_noise_powerlaw(A=self.amp_gw, gamma=self.gamma_gw, freqs=self.freqs_gwb)
+            C_gwbproto = np.zeros((2*self.nf_gw, 2*self.nf_gw))
+            C_gwbproto[::2, ::2] = np.diag(gwb_power)   #odd elements
+            C_gwbproto[1::2, 1::2] = np.diag(gwb_power) #even elements
+            del gwb_power
 
-        C_gwb = np.zeros((2*self.freqs_irn.size, 2*self.freqs_irn.size))
-        #creating a mask to overlay the GB covariance matrix onto the IRN covariance matrix
-        mask = np.full(self.freqs_irn.size, False)
-        for i in range(self.freqs_irn.size):
-            for j in range(self.freqs_gwb.size):
-                #assumption here is that GB frequencies is a subset of IRN frequencies 
-                if self.freqs_irn[i] == self.freqs_gwb[j]:
-                    mask[i] = True
-                    continue
-        #duplicates the mask for use of 2Nfreq formalism
-        mask_rp = np.repeat(mask, 2)
-        del mask
-        C_gwb[np.ix_(mask_rp, mask_rp)] = C_gwbproto
+            C_gwb = np.zeros((2*self.nf_irn, 2*self.nf_irn))
+            #creating a mask to overlay the GB covariance matrix onto the IRN covariance matrix
+            mask = np.full(self.freqs_irn.size, False)
+            for i in range(self.freqs_irn.size):
+                for j in range(self.freqs_gwb.size):
+                    #assumption here is that GB frequencies is a subset of IRN frequencies 
+                    if self.freqs_irn[i] == self.freqs_gwb[j]:
+                        mask[i] = True
+                        continue
+            #duplicates the mask for use of 2Nfreq formalism
+            mask_rp = np.repeat(mask, 2)
+            del mask
+            C_gwb[np.ix_(mask_rp, mask_rp)] = C_gwbproto
 
-        return C_gwb/self.Tspan
+            self._Cgw = C_gwb/self.Tspan
 
-    @cached_property
+        return self._Cgw 
+
+    @property
     def J(self):
-        """G^T F. Common quantity used in RRF contained within the Woodbury Identity"""
-        nf = self.freqs_irn.size
-        N = len(self.toas)
-        
-        #Fourier Design matrix
-        F  = jnp.zeros((N, 2 * nf))
-        f = jnp.arange(1, nf + 1) / self.Tspan
-        F = F.at[:, ::2].set(jnp.sin(2 * jnp.pi * self.toas[:, None] * f[None, :])) 
-        F = F.at[:, 1::2].set(jnp.cos(2 * jnp.pi * self.toas[:, None] * f[None, :])) 
-        del f   
-        return jnp.matmul(self.G.T, F)
+        """G^T F. Common quantity used in RRF contained within the Woodbury Identity"""      
+        if not hasattr(self, '_J'):
+            F  = jnp.zeros((self.toas.size, 2 * self.nf_irn))
+            f = jnp.arange(1, self.nf_irn + 1) / self.Tspan
+            F = F.at[:, ::2].set(jnp.sin(2 * jnp.pi * self.toas[:, None] * f[None, :])) 
+            F = F.at[:, 1::2].set(jnp.cos(2 * jnp.pi * self.toas[:, None] * f[None, :])) 
+            del f
+            self._J = jnp.matmul(self.G.T, F)   
+        return self._J
     
-
-    @cached_property
+    @property
     def Z(self):
         """F^T G K^{-1}. Common quantity used in RRF contained within the Woodbury Indentity"""
-        return jnp.matmul(self.J.T, self.K_inv)
+        if not hasattr(self, '_Z'):
+            self._Z = jnp.matmul(self.J.T, self.Kinv)
+        return self._Z
+
+    @property
+    def Ctilde_h(self):
+        if not hasattr(self, '_Ctilde_h'):
+            self._Ctilde_h = self.Cgw + self.Cirn
+        return self._Ctilde_h
     
+    @property
+    def ZJ(self):
+        if not hasattr(self, '_ZJ'):
+            self._ZJ = jnp.matmul(self.Z, self.J)
+        return self._ZJ
+
+    @property
+    def Cinv(self):
+        if not hasattr(self, '_Cinv'):
+            self._Cinv = get_Cinv(self.Ctilde_h, self.Kinv, self.Z, self.ZJ)
+        return self._Cinv
+
 
     @property
     def NcalInv(self, full_matrix=False, return_Gtilde_Ncal=False):
@@ -1624,19 +1610,20 @@ class Spectrum_RRF(object):
         Returns:, 
             _type_: _description_
         """
-        #Defining Ncal and NcalInv depending on existence of self.N or self.K_inv
         if not hasattr(self, '_NcalInv'):
-            phi = jnp.array(self.Cgw + self.Cirn)
-            K_inv = jnp.array(self.K_inv)
-            G = jnp.array(self.G)
-            J = jnp.array(self.J)
-            Z = jnp.array(self.Z)
-            toas = jnp.array(self.toas)
-            freqs = jnp.array(self.freqs)
-            self._NcalInv = get_NcalInv_RRF(K_inv, G, phi, J,
-                    Z, freqs, toas, full_matrix=full_matrix, return_Gtilde_Ncal=return_Gtilde_Ncal)
+            Gtilde = jnp.zeros((self.freqs.size, self.G.shape[1]),dtype='complex128')
+            Gtilde = jnp.dot(jnp.exp(1j*2*jnp.pi*self.freqs[:,jnp.newaxis]*self.toas),self.G)   
+            TfN = jnp.matmul(jnp.conjugate(Gtilde),jnp.matmul(self.Cinv,Gtilde.T)) / 2
+        
+            if return_Gtilde_Ncal:
+                self._NcalInv = jnp.real(TfN), Gtilde, jnp.linalg.inv(self.Cinv)
+            elif full_matrix:
+                self._NcalInv = jnp.real(TfN)
+            else:
+                self._NcalInv = jnp.real(jnp.diag(TfN)) / get_Tspan([self])
+        
         return self._NcalInv
-            
+  
     @property
     def P_n(self):
         """Inverse Noise Weighted Transmission Function."""
@@ -1656,6 +1643,65 @@ class Spectrum_RRF(object):
         if not hasattr(self, '_S_I'):
             self._S_I = 1/resid_response(self.freqs)/self.NcalInv
         return self._S_I
+
+    @property
+    def der_Kh_log10A(self):
+        if not hasattr(self, '_der_Kh_log10A'):
+            der_psd_gwb = der_Ph_log10A(self.amp_gw, self.gamma_gw, self.freqs_gwb)
+            der_Ctilde_gwb = np.zeros((2*self.nf_gw, 2*self.nf_gw))
+            der_Ctilde_gwb[::2, ::2] = np.diag(der_psd_gwb)/self.Tspan   
+            der_Ctilde_gwb[1::2, 1::2] = np.diag(der_psd_gwb)/self.Tspan
+
+            self._der_Kh_log10A = self.J[:,:2*self.nf_gw] @ der_Ctilde_gwb @ self.J[:,:2*self.nf_gw].T
+        return self._der_Kh_log10A
+
+
+    @property
+    def der_Kh_gamma(self):
+        if not hasattr(self, '_der_Kh_gamma'):
+            der_psd_gwb = der_Ph_gamma(self.amp_gw, self.gamma_gw, self.freqs_gwb)
+            der_Ctilde_gwb = np.zeros((2*self.nf_gw, 2*self.nf_gw))
+            der_Ctilde_gwb[::2, ::2] = np.diag(der_psd_gwb)/self.Tspan   
+            der_Ctilde_gwb[1::2, 1::2] = np.diag(der_psd_gwb)/self.Tspan
+            
+            self._der_Kh_gamma = self.J[:,:2*self.nf_gw] @ der_Ctilde_gwb @ self.J[:,:2*self.nf_gw].T
+        
+        return self._der_Kh_gamma
+
+
+    @property
+    def der_NcalInv_gamma(self):
+        if not hasattr(self, '_der_NcalInv_gamma'):
+            Gtilde = jnp.zeros((self.freqs.size, self.G.shape[1]),dtype='complex128')
+            Gtilde = jnp.dot(jnp.exp(1j*2*jnp.pi*self.freqs[:,jnp.newaxis]*self.toas),self.G)
+            
+            der_NInv = -self.Cinv@self.der_Kh_gamma@self.Cinv
+            der_TfN = np.matmul(np.conjugate(Gtilde),np.matmul(der_NInv,Gtilde.T)) / 2
+            self._der_NcalInv_gamma = np.real(np.diag(der_TfN)) / get_Tspan([self])
+        return self._der_NcalInv_gamma
+
+    @property
+    def der_NcalInv_log10A(self):
+        if not hasattr(self, '_der_NcalInv_log10A'):
+            Gtilde = jnp.zeros((self.freqs.size, self.G.shape[1]),dtype='complex128')
+            Gtilde = jnp.dot(jnp.exp(1j*2*jnp.pi*self.freqs[:,jnp.newaxis]*self.toas),self.G)
+            
+            der_NInv = -self.Cinv@self.der_Kh_log10A@self.Cinv
+            der_TfN = np.matmul(np.conjugate(Gtilde),np.matmul(der_NInv,Gtilde.T)) / 2
+            self._der_NcalInv_log10A = np.real(np.diag(der_TfN)) / get_Tspan([self])
+        return self._der_NcalInv_log10A
+
+    @property
+    def der_SI_Inv_gamma(self):
+        if not hasattr(self, '_der_SI_Inv_gamma'):
+            self._der_SI_Inv_gamma = resid_response(freqs=self.freqs) * self.der_NcalInv_gamma
+        return self._der_SI_Inv_gamma
+
+    @property
+    def der_SI_Inv_log10A(self):
+        if not hasattr(self, '_der_SI_Inv_log10A'):
+            self._der_SI_Inv_log10A = resid_response(freqs=self.freqs) * self.der_NcalInv_log10A
+        return self._der_SI_Inv_log10A
 
     @property
     def S_R(self):
@@ -1755,6 +1801,23 @@ class Spectrum_RRF(object):
         """
         self._psd_prefit += noise
 
+    def update_gw(self, amp_gw, gamma_gw):
+        """Update GW parameters and clear only the caches that depend on them."""
+        self.amp_gw = amp_gw
+        self.gamma_gw = gamma_gw
+
+        for attr in ('_der_NcalInv_gamma', '_der_NcalInv_gamma', '_der_SI_Inv_gamma',
+                     '_der_NcalInv_log10A', '_der_NcalInv_log10A', '_der_SI_Inv_log10A',
+                     '_Cgw', '_Ctilde_h', '_Cinv', '_NcalInv',
+                     '_psd_postfit', '_P_n', '_S_R',
+                     '_S_I', '_h_c', '_Omega_gw'):
+            
+            if hasattr(self, attr):
+                delattr(self, attr)
+
+            self.__dict__.pop(attr, None)
+
+
     def spec_h5(self, dir:str, compress_val: int = 0):
         """Writes hasasia Spectrum object to hdf5 file
         
@@ -1765,20 +1828,41 @@ class Spectrum_RRF(object):
         """  
         with h5py.File(dir, 'a') as f:
             hdf5_psr = f.create_group(self.name)
+
+            #inheritance needed from hasasia.Pulsar
             hdf5_psr.create_dataset('toas', self.toas.shape, self.toas.dtype, data=self.toas, compression="gzip", compression_opts=compress_val)
-            hdf5_psr.create_dataset('freqs', self.freqs.shape,self.freqs.dtype, data=self.freqs, compression="gzip", compression_opts=compress_val)
-            hdf5_psr.create_dataset('phi', (1,), float, data=self.phi)
-            hdf5_psr.create_dataset('theta', (1,), float, data=self.theta)
-            hdf5_psr.create_dataset('NcalInv', self.NcalInv.shape, self.NcalInv.dtype, data=self.NcalInv, compression="gzip", compression_opts=compress_val)
-            hdf5_psr.create_dataset('S_I', self.S_I.shape, self.S_I.dtype, data=self.S_I, compression="gzip", compression_opts=compress_val)
-            hdf5_psr.create_dataset('G', self.G.shape, self.G.dtype, data=self.G, compression="gzip", compression_opts=compress_val)
-            hdf5_psr.create_dataset('N', self.N.shape, self.N.dtype, data=self.N, compression="gzip", compression_opts=compress_val)
-            hdf5_psr.create_dataset('Tf', self.Tf.shape, self.Tf.dtype, data=self.Tf, compression="gzip", compression_opts=compress_val)
             hdf5_psr.create_dataset('toaerrs', self.toaerrs.shape,self.toaerrs.dtype, data=self.toaerrs, compression="gzip", compression_opts=compress_val)
-            hdf5_psr.create_dataset('pdist', (2,), float, data=self.pdist)
-            hdf5_psr.create_dataset('Mmat', self.designmatrix.shape, self.designmatrix.dtype, data=self.designmatrix, compression="gzip", compression_opts=compress_val)
-            hdf5_psr.create_dataset('partial_gamma_SI_Inv', self.partial_gamma_SI_Inv.shape, self.partial_gamma_SI_Inv.dtype, data=self.partial_gamma_SI_Inv, compression="gzip", compression_opts=compress_val)
-            hdf5_psr.create_dataset('partial_log10A_SI_Inv', self.partial_log10A_SI_Inv.shape, self.partial_log10A_SI_Inv.dtype, data=self.partial_log10A_SI_Inv, compression="gzip", compression_opts=compress_val)
+            hdf5_psr.create_dataset('theta', (1,), float, data=self.theta)
+            hdf5_psr.create_dataset('phi', (1,), float, data=self.phi)
+            hdf5_psr.create_dataset('G', self.G.shape, self.G.dtype, data=self.G, compression="gzip", compression_opts=compress_val)
+            hdf5_psr.create_dataset('Kinv', self.Kinv.shape, self.Kinv.dtype, data=self.Kinv, compression="gzip", compression_opts=compress_val)
+            hdf5_psr.create_dataset('pdist', (2,), float, data=self.pdist)  #change this for simulated PTAs since some dont include uncertainty measurement (type is (1,))
+            
+
+            #parameters needed to recreate Spectrum_RRF
+            hdf5_psr.create_dataset('tspan', (1,), float, data=self.Tspan)
+            hdf5_psr.create_dataset('freqs', self.freqs.shape, self.freqs.dtype, data=self.freqs, compression="gzip", compression_opts=compress_val)
+                        
+            #intrinsic red noise parameters
+            hdf5_psr.create_dataset('amp_irn', (1,), float, data=self.amp)
+            hdf5_psr.create_dataset('gamma_irn', (1,), float, data=self.gamma)
+            hdf5_psr.create_dataset('nf_irn', (1,), int, data=self.nf_irn)
+
+            #gwb parameters
+            hdf5_psr.create_dataset('amp_gw', (1,), float, data=self.amp_gw)
+            hdf5_psr.create_dataset('gamma_gw', (1,), float, data=self.gamma_gw)
+            hdf5_psr.create_dataset('nf_gw', (1,), int, data=self.nf_gw)
+
+            #parameters needed for GWBSensitivityCurve_RRF
+            hdf5_psr.create_dataset('S_I', self.S_I.shape, self.S_I.dtype, data=self.S_I, compression="gzip", compression_opts=compress_val)
+            hdf5_psr.create_dataset('der_SI_Inv_gamma', self.der_SI_Inv_gamma.shape, self.der_SI_Inv_gamma.dtype, data=self.der_SI_Inv_gamma, compression="gzip", compression_opts=compress_val)
+            hdf5_psr.create_dataset('der_SI_Inv_log10A', self.der_SI_Inv_log10A.shape, self.der_SI_Inv_log10A.dtype, data=self.der_SI_Inv_log10A, compression="gzip", compression_opts=compress_val)
+
+            #parameters neeeded for computing fisher information matrix
+            hdf5_psr.create_dataset('Cinv', self.Cinv.shape, self.Cinv.dtype, data=self.Cinv, compression="gzip", compression_opts=compress_val)
+            hdf5_psr.create_dataset('der_Kh_log10A', self.der_Kh_log10A.shape, self.der_Kh_log10A.dtype, data=self.der_Kh_log10A, compression="gzip", compression_opts=compress_val)
+            hdf5_psr.create_dataset('der_Kh_gamma', self.der_Kh_gamma.shape, self.der_Kh_gamma.dtype, data=self.der_Kh_gamma, compression="gzip", compression_opts=compress_val)
+            
             f.flush()
 
 class SensitivityCurve(object):
@@ -1932,39 +2016,110 @@ class GWBSensitivityCurve(SensitivityCurve):
 
         return self._S_effIJ
     
-    def partial_hc(self):
-        """_summary_
+
+
+class GWBSensitivityCurve_RRF(SensitivityCurve):
+    r"""
+    Class to produce a sensitivity curve for a gravitational wave
+    background, using Hellings-Downs spatial correlations.
+
+    Parameters
+    ----------
+    orf : str, optional {'hd', 'st', 'dipole', 'monopole'}
+        Overlap reduction function to be used in the sensitivity curve.
+        Maybe be Hellings-Downs, Scalar-Tensor, Dipole or Monopole.
+
+    """
+
+    def __init__(self, spectra, orf='hd',autocorr=False):
+
+        super().__init__(spectra)
+        if orf == 'hd':
+            Coff = HellingsDownsCoeff(self.phis, self.thetas, autocorr=autocorr)
+        elif orf == 'st':
+            Coff = ScalarTensorCoeff(self.phis, self.thetas)
+        elif orf == 'dipole':
+            Coff = DipoleCoeff(self.phis, self.thetas)
+        elif orf == 'monopole':
+            Coff = MonopoleCoeff(self.phis, self.thetas)
+
+        self.ThetaIJ, self.chiIJ, self.pairs, self.chiRSS = Coff
+
+        self.T_IJ = np.array([get_TspanIJ(spectra[ii],spectra[jj])
+                              for ii,jj in zip(self.pairs[0],self.pairs[1])])
+
+        self.ders_SI_Inv_gamma = np.array([sp.der_SI_Inv_gamma for sp in spectra])
+        self.ders_SI_Inv_log10A = np.array([sp.der_SI_Inv_log10A for sp in spectra])
+
+
+    def SNR(self, Sh):
         """
-        Tspan = get_Tspan(self.spectra)
-        psr_idx = np.arange(self.phis.size)
-        pairs = list(it.combinations(psr_idx,2))
+        Calculate the signal-to-noise ratio of a given signal strain power
+        spectral density, `Sh`. Must match frequency range and `df` of
+        `self`.
+        """
+        integrand = Sh**2 / self.S_eff**2
+        return np.sqrt(2.0 * self.Tspan * si.trapezoid(y=integrand,
+                                                   x=self.freqs,
+                                                   axis=0))
 
-        vals_gamma = 0
-        vals_log10A = 0
+    @property
+    def S_eff(self):
+        """Strain power sensitivity. """
+        if not hasattr(self, '_S_eff'):
+            ii = self.pairs[0]
+            jj = self.pairs[1]
+            kk = np.arange(len(self.chiIJ))
+            num = self.T_IJ[kk] / self.Tspan * self.chiIJ[kk]**2
+            series = num[:,np.newaxis] / (self.SnI[ii] * self.SnI[jj])
+            self._S_eff = np.power(np.sum(series, axis=0),-0.5)
+        return self._S_eff
 
-        for I,J in pairs:
-            Tspan_IJ = np.amax([self.spectra[I].toas.min(),self.spectra[J].toas.min()]) - np.amin([self.spectra[I].toas.max(),self.spectra[J].toas.max()])
-            Chi_IJ = HD(thetas=[self.spectra[I].theta, self.spectra[J].theta], phis=[self.spectra[I].phi, self.spectra[J].phi])
-            #computing hc_partial with respect to gamma
-            vals_gamma = vals_gamma + Chi_IJ**2 * Tspan_IJ/Tspan * (
-            self.spectra[I].partial_gamma_SI_Inv * 1/self.spectra[J].S_I + self.spectra[J].partial_gamma_SI_Inv * 1/self.spectra[I].S_I)
+    @property
+    def S_effIJ(self):
+        """Strain power sensitivity. """
+        if not hasattr(self, '_S_effIJ'):
+            ii = self.pairs[0]
+            jj = self.pairs[1]
+            kk = np.arange(len(self.chiIJ))
+            num = self.T_IJ[kk] / self.Tspan * self.chiIJ[kk]**2
+            self._S_effIJ =  np.sqrt((self.SnI[ii] * self.SnI[jj])
+                                     / num[:,np.newaxis])
 
-            #computing hc_partial with respect to log10A
-            vals_log10A = vals_log10A + Chi_IJ**2 * Tspan_IJ/Tspan * (
-            self.spectra[I].partial_log10A_SI_Inv * 1/self.spectra[J].S_I + self.spectra[J].partial_log10A_SI_Inv * 1/self.spectra[I].S_I)
+        return self._S_effIJ
 
-        term_der_hc = -0.25 * self.freqs/self.h_c * self.S_eff**3
+    @property
+    def der_gamma_S_eff(self):
+        if not hasattr(self, '_der_gamma_S_eff'):
+            ii = self.pairs[0]
+            jj = self.pairs[1]
+            kk = np.arange(len(self.chiIJ))
+            num = self.T_IJ[kk] / self.Tspan * self.chiIJ[kk]**2
+            series = num[:,np.newaxis] * ((self.SnI[ii]**(-1)*self.ders_SI_Inv_gamma[jj]) + (self.ders_SI_Inv_gamma[ii]*self.SnI[jj]**(-1)))
+            
+            self._der_gamma_S_eff = -0.5 * (self.S_eff**3) * np.sum(series, axis=0)
+        return self._der_gamma_S_eff
 
-        der_hc_gamma =  term_der_hc * vals_gamma
-        der_hc_log10A = term_der_hc * vals_log10A
-        
-        return der_hc_gamma, der_hc_log10A
+
+    @property
+    def der_log10A_S_eff(self):
+        if not hasattr(self, '_der_log10A_S_eff'):
+            ii = self.pairs[0]
+            jj = self.pairs[1]
+            kk = np.arange(len(self.chiIJ))
+            num = self.T_IJ[kk] / self.Tspan * self.chiIJ[kk]**2
+            series = num[:,np.newaxis] * ((self.SnI[ii]**(-1)*self.ders_SI_Inv_log10A[jj]) + (self.ders_SI_Inv_log10A[ii]*self.SnI[jj]**(-1)))
+            self._der_log10A_S_eff = -0.5 * (self.S_eff**3) * np.sum(series, axis=0)
+        return self._der_log10A_S_eff
+
+    @cached_property
+    def der_hc_gamma(self):
+        return 0.5 * self.freqs * 1/self.h_c * self.der_gamma_S_eff
+
+    @cached_property
+    def der_hc_log10A(self):
+        return 0.5 * self.freqs * 1/self.h_c * self.der_log10A_S_eff
     
-
-    def hc_var(self, fim, log10A_gwb_mean, gamma_gwb_mean):
-        return get_var_hc(self, fim, gamma_gwb_mean, log10A_gwb_mean)
-        
-        
 
 class DeterSensitivityCurve(SensitivityCurve):
     '''
@@ -2412,6 +2567,34 @@ def red_noise_powerlaw(A, freqs, gamma=None, alpha=None):
 
     return A**2*(freqs/fyr)**(-gamma)/(12*np.pi**2) * yr_sec**3
 
+def der_Ph_log10A(amp:float, gamma:float, freqs:np.array)->np.array:
+    """The derivative of the powerlaw with respect to log10A
+
+    Args:
+        amp (float): spectral amplitude
+        gamma (tloat): spectral index that's assumed to be positive
+        freqs (np.array): frequency array
+
+    Returns:
+        np.array: derivative of the powerlaw with respect to log10A
+    """
+    Ph = red_noise_powerlaw(A=amp, gamma=gamma, freqs=freqs)
+    return 2*np.log(10)*Ph
+
+def der_Ph_gamma(amp:float, gamma:float, freqs:np.array)->np.array:
+    """The derivative of the powerlaw with respect to gamma
+
+    Args:
+        amp (float): spectral amplitude
+        gamma (float): spectral index that's assumed to be positive
+        freqs (np.array): frequency array
+
+    Returns:
+        np.array: derivative of the powerlaw with respect to gamma
+    """
+    Ph = red_noise_powerlaw(A=amp, gamma=gamma, freqs=freqs)
+    return np.log(fyr/freqs)*Ph
+
 def psd_from_background_realization(background_hc, freqs):
     r"""
     Calculate the power spectral density with given background strain and frequency binning.
@@ -2512,37 +2695,130 @@ def make_quant(param, default_unit):
     return quantity
 
 
-def spectra_h5_creation(dir:str, psr_names:list, gamma_gwb, A_gwb, freqs):
-    """converts h5 file of spectra objects back to list of spectrum objects
+
+def fisher_sgwb(specs: list[Spectrum_RRF]):
+    """Computes fisher information matrix for SGWB. The first entry of the array corresponds to
+    gamma, and the last entry is log10A. Note matrix must be inverted still to produce model covariance. 
+
+    Args:
+        specs (list[Spectrum_RRF]): list of Spectrum_RRF objects 
+
+    Returns:
+        _type_: fisher matrix as a 2x2.
     """
-    class h5_spectra:
-        def __init__(self, freqs, phi, theta, toas, pdist, toaerrs, N, G, S_I, designmatrix, partial_gamma_SI_Inv, partial_log10A_SI_Inv, name):
-            self.phi = phi
-            self.theta = theta
+    fisher = np.zeros((2,2))
+    for spec in specs:
+        term1 = jnp.matmul(spec.Cinv, spec.der_Kh_gamma)
+        term2 =  jnp.matmul(spec.Cinv, spec.der_Kh_log10A)
+        fisher[0,0] += jnp.einsum('ij,ji->', term1, term1)
+        fisher[1,1] += jnp.einsum('ij,ji->', term2, term2)
+        fisher[0,1] += jnp.einsum('ij,ji->', term1, term2)
+
+    fisher *= 0.5
+    fisher[1,0] = fisher[0,1]
+    return fisher
+
+
+def var_hc(sc_rrf, mod_cov):
+    der_hc_gamma = sc_rrf.der_hc_gamma
+    der_hc_log10A = sc_rrf.der_hc_log10A
+    var_gamma = mod_cov[0,0]
+    var_log10A = mod_cov[1,1]
+    cov_gamma_log10A = mod_cov[0,1]
+    val = (der_hc_gamma**2*var_gamma) + (der_hc_log10A**2*var_log10A) + (2*der_hc_gamma*der_hc_log10A*cov_gamma_log10A)
+    return val
+
+
+def spectra_rrf_creation(dir:str, psr_names:list, is_full=False, is_fisher=False, is_cut=False)->list[Spectrum_RRF]:
+    """Creates a list of Spectrum_RRF objects from the H5 file's directory
+
+    Args:
+        dir (str): H5's file directory
+        psr_names (list): list of pulsar names, used as keys to access H5 group
+        is_full (bool, optional): If true, then all attributes will be added to Spectrum objects. Defaults to False.
+        is_fisher (bool, optional): If true, adds nessessary attributes. Defaults to False.
+
+    Returns:
+        list[Spectrum_RRF]
+    """
+    class PseudoPulsar:
+        def __init__(self, name, toas, toaerrs, phi, theta, pdist, G, Kinv):
+            """
+            Similar class structure as sensitivity.Pulsar for aid in inheritance
+            """
+            self.name = name
             self.toas = toas
             self.toaerrs = toaerrs
-            self.freqs = freqs
-            self.S_I = S_I
-            self.N = N
-            self.G = G
+            self.phi = phi
+            self.theta = theta
             self.pdist = pdist
-            self.partial_gamma_SI_Inv = partial_gamma_SI_Inv
-            self.partial_log10A_SI_Inv = partial_log10A_SI_Inv
-            self.designmatrix = designmatrix
-            self.name = name
-            
+            self.G = G
+            self.Kinv = Kinv
 
-    spectra = []
-            
-    with h5py.File(dir, 'r') as f:
+    specs_rrf = []
+    with h5py.File(dir, 'r') as hspecf:
         for name in psr_names:
-            psr_h5 = f[name]
-            psr = h5_spectra(freqs=freqs, theta=psr_h5['theta'][:][0], phi=psr_h5['phi'][:][0], S_I=psr_h5['S_I'][:], partial_gamma_SI_Inv=psr_h5['partial_gamma_SI_Inv'][:],
-                             partial_log10A_SI_Inv=psr_h5['partial_log10A_SI_Inv'][:], toas=psr_h5['toas'][:], toaerrs=psr_h5['toaerrs'][:], G=psr_h5['G'][:],
-                             N = psr_h5['N'][:], designmatrix=psr_h5['Mmat'][:], pdist=psr_h5['pdist'][:],  name=name)
-            spectra_psr = Spectrum(psr, freqs=psr.freqs, gamma_gwb=gamma_gwb, A_gwb=A_gwb)
-            spectra.append(spectra_psr)
-    return spectra
+            psrf = hspecf[name]
+            fake_spec = PseudoPulsar(
+                name=name, 
+                toas=psrf['toas'][:], 
+                toaerrs=psrf['toaerrs'][:], 
+                phi=psrf['phi'][:][0], 
+                theta=psrf['theta'][:][0], 
+                pdist=psrf['pdist'][:], 
+                G=psrf['G'],
+                Kinv= psrf['Kinv']
+            )
+
+            spec_rrf = Spectrum_RRF(psr=fake_spec,
+                Tspan=psrf['tspan'][:][0],
+                freqs=psrf['freqs'][:],
+                amp_irn=psrf['amp_irn'][:][0],
+                gamma_irn=psrf['gamma_irn'][:][0],
+                nf_irn=psrf['nf_irn'][:][0],
+                amp_gw=psrf['amp_gw'][:][0],
+                gamma_gw=psrf['gamma_gw'][:][0],
+                nf_gw=psrf['nf_gw'][:][0]
+            )
+            #parameters needed for GWBSensitivityCurve_RRF
+            spec_rrf._S_I = psrf['S_I'][:]
+            spec_rrf._der_SI_Inv_gamma = psrf['der_SI_Inv_gamma'][:]
+            spec_rrf._der_SI_Inv_log10A = psrf['der_SI_Inv_log10A'][:]
+            
+            if is_full:
+                #parameters needed for all calculations in Spectrum
+                spec_rrf.G = spec_rrf.G[:]
+                spec_rrf.Kinv = spec_rrf.Kinv[:]
+                #parameters neeeded for computing fisher information matrix
+                spec_rrf._der_Kh_gamma = psrf['der_Kh_gamma'][:]
+                spec_rrf._der_Kh_log10A = psrf['der_Kh_log10A'][:]
+                spec_rrf._Cinv = psrf['Cinv'][:]
+
+            elif is_cut:
+                #bare minimum to just load SensitivityCurve
+                delattr(spec_rrf, 'G')
+                delattr(spec_rrf, 'Kinv')
+
+            
+            elif is_fisher:
+                delattr(spec_rrf, 'G')
+                delattr(spec_rrf, 'Kinv')
+                #parameters neeeded for computing fisher information matrix
+                spec_rrf._der_Kh_gamma = psrf['der_Kh_gamma'][:]
+                spec_rrf._der_Kh_log10A = psrf['der_Kh_log10A'][:]
+                spec_rrf._Cinv = psrf['Cinv'][:]
+
+            else:
+            #normal run like for RRF
+                spec_rrf.G = spec_rrf.G[:]
+                spec_rrf.Kinv = spec_rrf.Kinv[:]
+
+
+            specs_rrf.append(spec_rrf)
+            print(f'{name} Spectra Completed')
+
+    return specs_rrf
+
 
 
 ################## Pre-Made Sensitivity Curves#############
